@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginLogger, NemoClawConfig } from "../index.js";
 import { loadState } from "../blueprint/state.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface StatusOptions {
   json: boolean;
@@ -97,7 +97,7 @@ interface SandboxStatusResponse {
 
 async function getSandboxStatus(sandboxName: string): Promise<SandboxStatus> {
   try {
-    const { stdout } = await execAsync(`openshell sandbox status ${sandboxName} --json`, {
+    const { stdout } = await execFileAsync("openshell", ["sandbox", "status", sandboxName, "--json"], {
       timeout: 5000,
     });
     const parsed = JSON.parse(stdout) as SandboxStatusResponse;
@@ -126,7 +126,7 @@ interface InferenceStatusResponse {
 
 async function getInferenceStatus(): Promise<InferenceStatus> {
   try {
-    const { stdout } = await execAsync("openshell inference get --json", {
+    const { stdout } = await execFileAsync("openshell", ["inference", "get", "--json"], {
       timeout: 5000,
     });
     const parsed = JSON.parse(stdout) as InferenceStatusResponse;
