@@ -69,6 +69,66 @@ function parseCurrentPolicy(raw) {
   return raw.slice(sep + 3).trim();
 }
 
+/**
+ * Merge preset entries into existing policy YAML. Handles versionless policies
+ * by ensuring the merged result has a version header when the current policy
+ * has content but no version field. Pure function for testing.
+ *
+ * @param {string} currentPolicy - Existing policy YAML (may be versionless)
+ * @param {string} presetEntries - Indented network_policies entries from preset
+ * @returns {string} Merged YAML with version header when missing
+ */
+function mergePresetIntoPolicy(currentPolicy, presetEntries) {
+  if (!currentPolicy || !presetEntries) {
+    return "version: 1\n\nnetwork_policies:\n" + (presetEntries || "");
+  }
+
+  let merged;
+  if (currentPolicy.includes("network_policies:")) {
+    // Find the network_policies: line and append the new entries after it
+    const lines = currentPolicy.split("\n");
+    const result = [];
+    let inNetworkPolicies = false;
+    let inserted = false;
+
+    for (const line of lines) {
+      const isTopLevel = /^\S.*:/.test(line);
+
+      if (line.trim() === "network_policies:" || line.trim().startsWith("network_policies:")) {
+        inNetworkPolicies = true;
+        result.push(line);
+        continue;
+      }
+
+      if (inNetworkPolicies && isTopLevel && !inserted) {
+        result.push(presetEntries);
+        inserted = true;
+        inNetworkPolicies = false;
+      }
+
+      result.push(line);
+    }
+
+    if (inNetworkPolicies && !inserted) {
+      result.push(presetEntries);
+    }
+
+    merged = result.join("\n");
+  } else {
+    // No network_policies section yet — append one; ensure version exists
+    const withVersion = currentPolicy.includes("version:")
+      ? currentPolicy
+      : "version: 1\n" + currentPolicy;
+    merged = withVersion + "\n\nnetwork_policies:\n" + presetEntries;
+  }
+
+  // Ensure merged policy has a version header (handles versionless existing policy)
+  if (!merged.trimStart().startsWith("version:")) {
+    merged = "version: 1\n" + merged;
+  }
+  return merged;
+}
+
 function applyPreset(sandboxName, presetName) {
   const presetContent = loadPreset(presetName);
   if (!presetContent) {
@@ -82,7 +142,6 @@ function applyPreset(sandboxName, presetName) {
     return false;
   }
 
-  // Get current policy YAML from sandbox
   let rawPolicy = "";
   try {
     rawPolicy = runCapture(
@@ -92,56 +151,8 @@ function applyPreset(sandboxName, presetName) {
   } catch {}
 
   const currentPolicy = parseCurrentPolicy(rawPolicy);
+  const merged = mergePresetIntoPolicy(currentPolicy, presetEntries);
 
-  // Merge: inject preset entries under the existing network_policies key
-  let merged;
-  if (currentPolicy && currentPolicy.includes("network_policies:")) {
-    // Find the network_policies: line and append the new entries after it
-    // We need to insert before the next top-level key or end of file
-    const lines = currentPolicy.split("\n");
-    const result = [];
-    let inNetworkPolicies = false;
-    let inserted = false;
-
-    for (const line of lines) {
-      // Detect top-level keys (no leading whitespace, ends with colon)
-      const isTopLevel = /^\S.*:/.test(line);
-
-      if (line.trim() === "network_policies:" || line.trim().startsWith("network_policies:")) {
-        inNetworkPolicies = true;
-        result.push(line);
-        continue;
-      }
-
-      if (inNetworkPolicies && isTopLevel && !inserted) {
-        // We hit the next top-level key — insert preset entries before it
-        result.push(presetEntries);
-        inserted = true;
-        inNetworkPolicies = false;
-      }
-
-      result.push(line);
-    }
-
-    // If network_policies was the last section, append at end
-    if (inNetworkPolicies && !inserted) {
-      result.push(presetEntries);
-    }
-
-    merged = result.join("\n");
-  } else if (currentPolicy) {
-    // No network_policies section yet — append one
-    // Ensure version field exists
-    if (!currentPolicy.includes("version:")) {
-      currentPolicy = "version: 1\n" + currentPolicy;
-    }
-    merged = currentPolicy + "\n\nnetwork_policies:\n" + presetEntries;
-  } else {
-    // No current policy at all
-    merged = "version: 1\n\nnetwork_policies:\n" + presetEntries;
-  }
-
-  // Write temp file and apply
   const tmpFile = path.join(os.tmpdir(), `nemoclaw-policy-${Date.now()}.yaml`);
   fs.writeFileSync(tmpFile, merged, "utf-8");
 
@@ -152,7 +163,6 @@ function applyPreset(sandboxName, presetName) {
     fs.unlinkSync(tmpFile);
   }
 
-  // Update registry
   const sandbox = registry.getSandbox(sandboxName);
   if (sandbox) {
     const pols = sandbox.policies || [];
@@ -175,6 +185,9 @@ module.exports = {
   listPresets,
   loadPreset,
   getPresetEndpoints,
+  extractPresetEntries,
+  parseCurrentPolicy,
+  mergePresetIntoPolicy,
   applyPreset,
   getAppliedPresets,
 };
