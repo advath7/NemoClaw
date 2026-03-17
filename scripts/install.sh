@@ -238,8 +238,11 @@ install_openshell
 
 # ── Install NemoClaw CLI ─────────────────────────────────────────
 
+# Install from GitHub so the real CLI (with bin) is used. The npm registry package
+# is a stub until proper publishing is set up (see issue #71). Fixes #54 (GTC
+# Keynote / curl one-liner: "could not determine executable to run").
 info "Installing nemoclaw CLI..."
-npm install -g nemoclaw
+npm install -g "git+https://github.com/NVIDIA/NemoClaw.git"
 
 if [ "$NEED_RESHIM" = true ]; then
   info "Reshimming asdf..."

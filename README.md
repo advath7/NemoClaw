@@ -41,12 +41,22 @@ Check the prerequisites before you start to ensure you have the necessary softwa
 
 ### Install NemoClaw and Onboard OpenClaw Agent
 
-Download and run the installer script.
-The script installs Node.js if it is not already present, then runs the guided onboard wizard to create a sandbox, configure inference, and apply security policies.
+**Option A — Clone and run (recommended):**
 
 ```console
 $ curl -fsSL https://nvidia.com/nemoclaw.sh | bash
 ```
+
+**Option B — One-line install (installs Node.js 22, Docker/Colima, OpenShell, then NemoClaw):**
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/NVIDIA/NemoClaw/main/scripts/install.sh | bash
+$ nemoclaw onboard
+```
+
+If `https://nvidia.com/nemoclaw.sh` is documented elsewhere but returns 404, use the one-line command above until that endpoint is live (see [issue #32](https://github.com/NVIDIA/NemoClaw/issues/32)).
+
+The installer installs Node.js if it is not already present, then runs the guided onboard wizard to create a sandbox, configure inference, and apply security policies.
 
 When the install completes, a summary confirms the running environment:
 
