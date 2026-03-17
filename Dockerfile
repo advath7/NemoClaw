@@ -18,8 +18,12 @@ RUN groupadd -r sandbox && useradd -r -g sandbox -d /sandbox -s /bin/bash sandbo
 # Install OpenClaw CLI
 RUN npm install -g openclaw@2026.3.11
 
+# Create virtual environment for Python tools
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
 # Install PyYAML for blueprint runner
-RUN pip3 install --break-system-packages pyyaml
+RUN pip install pyyaml
 
 # Copy our plugin and blueprint into the sandbox
 COPY nemoclaw/dist/ /opt/nemoclaw/dist/
