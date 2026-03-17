@@ -113,7 +113,7 @@ install_nodejs() {
   bash "$nvm_tmp"
   rm -f "$nvm_tmp"
   ensure_nvm_loaded
-  nvm install 24
+  nvm install "$RECOMMENDED_NODE_MAJOR"
   info "Node.js installed: $(node --version)"
 }
 
@@ -200,7 +200,7 @@ install_nemoclaw() {
   else
     info "Installing NemoClaw from npm…"
     # Revert once https://github.com/NVIDIA/NemoClaw/issues/71 is complete and the package is published
-    npm install -g git+ssh://git@github.com/nvidia/NemoClaw.git
+    npm install -g "git+https://github.com/NVIDIA/NemoClaw.git"
   fi
 
   refresh_path
@@ -233,7 +233,7 @@ verify_nemoclaw() {
     warn "  source ~/.zshrc"
   else
     warn "Could not locate the nemoclaw executable."
-    warn "Try running:  npm install -g nemoclaw"
+    warn "Try running:  npm install -g \"git+https://github.com/NVIDIA/NemoClaw.git\""
   fi
 
   error "Installation failed: nemoclaw --help could not be executed."
