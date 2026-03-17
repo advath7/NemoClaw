@@ -117,18 +117,18 @@ async function startGateway(gpu) {
 
   run(`openshell gateway start ${gwArgs.join(" ")}`, { ignoreError: false });
 
-  // Verify health
-  for (let i = 0; i < 5; i++) {
+  // Verify health (increased retries to handle slow connection establishment)
+  for (let i = 0; i < 10; i++) {
     const status = runCapture("openshell status 2>&1", { ignoreError: true });
     if (status.includes("Connected")) {
       console.log("  ✓ Gateway is healthy");
       break;
     }
-    if (i === 4) {
-      console.error("  Gateway failed to start. Run: openshell gateway info");
+    if (i === 9) {
+      console.error("  Gateway failed to start. Check 'openshell gateway info' for details.");
       process.exit(1);
     }
-    require("child_process").spawnSync("sleep", ["2"]);
+    require("child_process").spawnSync("sleep", ["3"]);
   }
 
   // CoreDNS fix — always run. k3s-inside-Docker has broken DNS on all platforms.
@@ -193,6 +193,21 @@ async function createSandbox(gpu) {
     envArgs.push(`NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}`);
   }
   run(`openshell sandbox create ${createArgs.join(" ")} -- env ${envArgs.join(" ")} nemoclaw-start 2>&1 | awk '/Sandbox allocated/{if(!seen){print;seen=1}next}1'`);
+
+  // Wait for sandbox to be fully ready (dashboard service live)
+  console.log("  Waiting for NemoClaw dashboard to become ready...");
+  for (let i = 0; i < 15; i++) {
+    const readyMatch = runCapture(`openshell sandbox exec ${sandboxName} curl -sf http://localhost:18789/ 2>/dev/null || echo "no"`, { ignoreError: true });
+    if (readyMatch && !readyMatch.includes("no")) {
+      console.log("  ✓ Dashboard is live");
+      break;
+    }
+    if (i === 14) {
+      console.warn("  Dashboard taking longer than expected to start. Continuing...");
+    } else {
+      require("child_process").spawnSync("sleep", ["2"]);
+    }
+  }
 
   // Forward dashboard port separately
   run(`openshell forward start --background 18789 ${sandboxName}`, { ignoreError: true });
