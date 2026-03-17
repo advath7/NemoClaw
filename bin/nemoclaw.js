@@ -116,6 +116,7 @@ async function deploy(instanceName) {
   const envTmp = path.join(os.tmpdir(), `nemoclaw-env-${Date.now()}`);
   fs.writeFileSync(envTmp, envLines.join("\n") + "\n", { mode: 0o600 });
   run(`scp -q -o StrictHostKeyChecking=no -o LogLevel=ERROR "${envTmp}" ${name}:/home/ubuntu/nemoclaw/.env`);
+  run(`ssh -q -o StrictHostKeyChecking=no -o LogLevel=ERROR ${name} 'chmod 600 /home/ubuntu/nemoclaw/.env'`);
   fs.unlinkSync(envTmp);
 
   console.log("  Running setup...");
