@@ -68,5 +68,9 @@ os.chmod(path, 0o600)"
 RUN openclaw doctor --fix > /dev/null 2>&1 || true \
     && openclaw plugins install /opt/nemoclaw > /dev/null 2>&1 || true
 
+# Health check for the dashboard
+HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=3 \
+  CMD curl -f http://localhost:18789/ || exit 1
+
 ENTRYPOINT ["/bin/bash"]
 CMD []
