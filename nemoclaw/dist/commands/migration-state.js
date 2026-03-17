@@ -387,6 +387,101 @@ function setConfigValue(document, configPath, value) {
     }
     current[finalToken] = value;
 }
+/**
+ * Credential field names that MUST be stripped from config and auth files
+ * before they are sent into the sandbox. Credentials should be injected
+ * at runtime via OpenShell's provider credential mechanism, not baked
+ * into the sandbox filesystem.
+ */
+const CREDENTIAL_FIELDS = new Set([
+    "apiKey",
+    "api_key",
+    "token",
+    "secret",
+    "password",
+    "resolvedKey",
+    "keyRef",
+]);
+/**
+ * Recursively strip credential fields from a JSON-like object.
+ * Returns a new object with sensitive values replaced by a placeholder.
+ * Any value type (string, object, boolean, number, null) is stripped if
+ * the key matches CREDENTIAL_FIELDS.
+ */
+function stripCredentials(obj) {
+    if (obj === null || obj === undefined)
+        return obj;
+    if (typeof obj !== "object")
+        return obj;
+    if (Array.isArray(obj))
+        return obj.map(stripCredentials);
+    const result = {};
+    for (const [key, value] of Object.entries(obj)) {
+        if (CREDENTIAL_FIELDS.has(key)) {
+            result[key] = "[STRIPPED_BY_MIGRATION]";
+        }
+        else {
+            result[key] = stripCredentials(value);
+        }
+    }
+    return result;
+}
+/**
+ * Remove auth-profiles.json from the agents/ subtree and strip credential
+ * fields from openclaw.json inside the prepared sandbox state directory.
+ *
+ * Note: when hasExternalConfig is true, prepareSandboxState has already
+ * merged the external config into openclaw.json — so stripping that file
+ * covers both the inline and external config cases.
+ */
+function sanitizeCredentialsInBundle(preparedStateDir) {
+    // Remove auth-profiles.json files from agents/ subtree
+    removeAuthProfileFiles(preparedStateDir);
+    // Strip credential fields from openclaw.json
+    const configPath = node_path_1.default.join(preparedStateDir, "openclaw.json");
+    if ((0, node_fs_1.existsSync)(configPath)) {
+        const raw = (0, node_fs_1.readFileSync)(configPath, "utf-8");
+        const config = JSON.parse(raw);
+        const sanitized = stripCredentials(config);
+        (0, node_fs_1.writeFileSync)(configPath, JSON.stringify(sanitized, null, 2));
+    }
+}
+/**
+ * Sanitize a snapshot directory for an external root (agentDir, workspace,
+ * skills) before it is archived and sent into the sandbox. External roots
+ * may contain their own auth-profiles.json or credential files.
+ */
+function sanitizeExternalRootSnapshot(rootSnapshotDir) {
+    // Remove auth-profiles.json anywhere in the external root
+    walkAndRemoveFile(rootSnapshotDir, "auth-profiles.json");
+}
+/**
+ * Remove auth-profiles.json files from known OpenClaw credential locations.
+ * Scoped to the agents/ subtree to avoid traversing large workspace directories.
+ */
+function removeAuthProfileFiles(preparedStateDir) {
+    const agentsDir = node_path_1.default.join(preparedStateDir, "agents");
+    if (!(0, node_fs_1.existsSync)(agentsDir))
+        return;
+    walkAndRemoveFile(agentsDir, "auth-profiles.json");
+}
+function walkAndRemoveFile(dirPath, targetName) {
+    for (const entry of (0, node_fs_1.readdirSync)(dirPath)) {
+        const fullPath = node_path_1.default.join(dirPath, entry);
+        try {
+            const stat = (0, node_fs_1.lstatSync)(fullPath);
+            if (stat.isDirectory()) {
+                walkAndRemoveFile(fullPath, targetName);
+            }
+            else if (entry === targetName) {
+                (0, node_fs_1.rmSync)(fullPath, { force: true });
+            }
+        }
+        catch {
+            // Non-fatal: skip files that disappeared or lack permissions
+        }
+    }
+}
 function prepareSandboxState(snapshotDir, manifest) {
     const preparedStateDir = node_path_1.default.join(snapshotDir, "sandbox-bundle", "openclaw");
     (0, node_fs_1.rmSync)(preparedStateDir, { recursive: true, force: true });
@@ -400,6 +495,11 @@ function prepareSandboxState(snapshotDir, manifest) {
         }
     }
     (0, node_fs_1.writeFileSync)(node_path_1.default.join(preparedStateDir, "openclaw.json"), JSON.stringify(config, null, 2));
+    // SECURITY: Strip all credentials from the bundle before it enters the sandbox.
+    // Credentials must be injected at runtime via OpenShell's provider credential
+    // mechanism, not baked into the sandbox filesystem where a compromised agent
+    // can read them.
+    sanitizeCredentialsInBundle(preparedStateDir);
     return preparedStateDir;
 }
 function createSnapshotBundle(hostState, logger, options) {
@@ -423,6 +523,9 @@ function createSnapshotBundle(hostState, logger, options) {
             const destination = node_path_1.default.join(parentDir, root.snapshotRelativePath);
             (0, node_fs_1.mkdirSync)(node_path_1.default.dirname(destination), { recursive: true });
             copyDirectory(root.sourcePath, destination);
+            // SECURITY: strip credential files from external root snapshots
+            // before they are archived and sent into the sandbox.
+            sanitizeExternalRootSnapshot(destination);
             externalRoots.push({
                 ...root,
                 symlinkPaths: collectSymlinkPaths(root.sourcePath),
