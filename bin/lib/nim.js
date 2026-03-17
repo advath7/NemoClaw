@@ -4,7 +4,10 @@
 // NIM container management — pull, start, stop, health-check NIM images.
 
 const { run, runCapture } = require("./runner");
+const registry = require("./registry");
 const nimImages = require("./nim-images.json");
+
+const DEFAULT_NIM_PORT = 8000;
 
 function containerName(sandboxName) {
   return `nemoclaw-nim-${sandboxName}`;
@@ -172,8 +175,14 @@ function stopNimContainer(sandboxName) {
   run(`docker rm ${name} 2>/dev/null || true`, { ignoreError: true });
 }
 
+function getNimPortForSandbox(sandboxName) {
+  const sandbox = registry.getSandbox(sandboxName);
+  return sandbox && sandbox.nimPort != null ? sandbox.nimPort : DEFAULT_NIM_PORT;
+}
+
 function nimStatus(sandboxName) {
   const name = containerName(sandboxName);
+  const port = getNimPortForSandbox(sandboxName);
   try {
     const state = runCapture(
       `docker inspect --format '{{.State.Status}}' ${name} 2>/dev/null`,
@@ -183,7 +192,7 @@ function nimStatus(sandboxName) {
 
     let healthy = false;
     if (state === "running") {
-      const health = runCapture(`curl -sf http://localhost:8000/v1/models 2>/dev/null`, {
+      const health = runCapture(`curl -sf http://localhost:${port}/v1/models 2>/dev/null`, {
         ignoreError: true,
       });
       healthy = !!health;
@@ -196,7 +205,9 @@ function nimStatus(sandboxName) {
 
 module.exports = {
   containerName,
+  DEFAULT_NIM_PORT,
   getImageForModel,
+  getNimPortForSandbox,
   listModels,
   detectGpu,
   pullNimImage,
