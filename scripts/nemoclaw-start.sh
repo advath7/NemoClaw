@@ -167,6 +167,7 @@ PYAUTOPAIR
 }
 
 echo 'Setting up NemoClaw...'
+[ -f .env ] && chmod 600 .env
 openclaw doctor --fix > /dev/null 2>&1 || true
 openclaw models set nvidia/nemotron-3-super-120b-a12b > /dev/null 2>&1 || true
 write_auth_profile
