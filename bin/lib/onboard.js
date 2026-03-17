@@ -221,20 +221,20 @@ async function setupNim(sandboxName, gpu) {
 
   // Detect local inference options
   const hasOllama = !!runCapture("command -v ollama", { ignoreError: true });
-  const ollamaRunning = !!runCapture("curl -sf http://localhost:11434/api/tags 2>/dev/null", { ignoreError: true });
-  const vllmRunning = !!runCapture("curl -sf http://localhost:8000/v1/models 2>/dev/null", { ignoreError: true });
+  const ollamaRunning = !!runCapture("curl -sf http://127.0.0.1:11434/api/tags 2>/dev/null", { ignoreError: true });
+  const vllmRunning = !!runCapture("curl -sf http://127.0.0.1:8000/v1/models 2>/dev/null", { ignoreError: true });
 
   // Auto-select only with NEMOCLAW_EXPERIMENTAL=1 (prevents silent misconfiguration)
   if (EXPERIMENTAL) {
     if (vllmRunning) {
-      console.log("  ✓ vLLM detected on localhost:8000 — using it [experimental]");
+      console.log("  ✓ vLLM detected on 127.0.0.1:8000 — using it [experimental]");
       provider = "vllm-local";
       model = "vllm-local";
       registry.updateSandbox(sandboxName, { model, provider, nimContainer });
       return { model, provider };
     }
     if (ollamaRunning) {
-      console.log("  ✓ Ollama detected on localhost:11434 — using it [experimental]");
+      console.log("  ✓ Ollama detected on 127.0.0.1:11434 — using it [experimental]");
       provider = "ollama-local";
       model = "nemotron-3-nano";
       registry.updateSandbox(sandboxName, { model, provider, nimContainer });
@@ -249,10 +249,10 @@ async function setupNim(sandboxName, gpu) {
   }
   options.push({ key: "cloud", label: "NVIDIA Cloud API (build.nvidia.com)" });
   if (hasOllama || ollamaRunning) {
-    options.push({ key: "ollama", label: `Local Ollama (localhost:11434)${ollamaRunning ? " — running" : ""} [experimental]` });
+    options.push({ key: "ollama", label: `Local Ollama (127.0.0.1:11434)${ollamaRunning ? " — running" : ""} [experimental]` });
   }
   if (vllmRunning) {
-    options.push({ key: "vllm", label: "Existing vLLM instance (localhost:8000) — running [experimental]" });
+    options.push({ key: "vllm", label: "Existing vLLM instance (127.0.0.1:8000) — running [experimental]" });
   }
 
   // On macOS without Ollama, offer to install it
