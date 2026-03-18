@@ -303,8 +303,9 @@ async function createSandbox(gpu) {
   console.log(`  Creating sandbox '${sandboxName}' (this takes a few minutes on first run)...`);
   const chatUiUrl = process.env.CHAT_UI_URL || 'http://127.0.0.1:18789';
   const envArgs = [`CHAT_UI_URL=${chatUiUrl}`];
-  if (process.env.NVIDIA_API_KEY) {
-    envArgs.push(`NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}`);
+  const nvKey = getCredential("NVIDIA_API_KEY");
+  if (nvKey) {
+    envArgs.push(`NVIDIA_API_KEY=${nvKey}`);
   }
   // set -o pipefail ensures the openshell exit code propagates through the awk pipe.
   // Without it, awk's exit code (always 0) would mask a failed sandbox create.
@@ -542,9 +543,10 @@ async function setupInference(sandboxName, model, provider) {
 
   if (provider === "nvidia-nim") {
     // Create nvidia-nim provider
+    const nvKey = getCredential("NVIDIA_API_KEY");
     run(
       `openshell provider create --name nvidia-nim --type openai ` +
-      `--credential "NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}" ` +
+      `--credential "NVIDIA_API_KEY=${nvKey}" ` +
       `--config "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1" 2>&1 || true`,
       { ignoreError: true }
     );
