@@ -20,7 +20,12 @@ export function verifyBlueprintDigest(
   const errors: string[] = [];
   const actualDigest = computeDirectoryDigest(blueprintPath);
 
-  if (manifest.digest && manifest.digest !== actualDigest) {
+  if (!manifest.digest) {
+    errors.push(
+      "Blueprint manifest has no digest — integrity cannot be verified. " +
+        "Set the digest field in blueprint.yaml to the expected SHA-256 hash.",
+    );
+  } else if (manifest.digest !== actualDigest) {
     errors.push(`Digest mismatch: expected ${manifest.digest}, got ${actualDigest}`);
   }
 
