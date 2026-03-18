@@ -96,7 +96,7 @@ The `nemoclaw` binary handles host-side operations that run outside the OpenClaw
 
 ### `nemoclaw onboard`
 
-Run the interactive setup wizard.
+Run the interactive setup wizard (recommended for new installs).
 The wizard creates an OpenShell gateway, registers inference providers, builds the sandbox image, and creates the sandbox.
 Use this command for new installs and for recreating a sandbox after changes to policy or configuration.
 
@@ -105,6 +105,7 @@ $ nemoclaw onboard
 ```
 
 The first run prompts for your NVIDIA API key and saves it to `~/.nemoclaw/credentials.json`.
+The legacy `nemoclaw setup` command is deprecated; use `nemoclaw onboard` instead.
 
 The onboard wizard runs a preflight check before creating the gateway. On systems with cgroup v2, such as Ubuntu 24.04 and DGX Spark, the preflight verifies that Docker is configured with `"default-cgroupns-mode": "host"` in `/etc/docker/daemon.json`. If this setting is missing, `nemoclaw onboard` exits with an error and directs you to run `nemoclaw setup-spark` to apply the fix.
 
@@ -129,7 +130,7 @@ The `nemoclaw deploy` command is experimental and may not work as expected.
 :::
 
 Deploy NemoClaw to a remote GPU instance through [Brev](https://brev.nvidia.com).
-The deploy script installs Docker, NVIDIA Container Toolkit if a GPU is present, and OpenShell on the VM, then runs the nemoclaw setup and connects to the sandbox.
+The deploy script installs Docker, NVIDIA Container Toolkit if a GPU is present, and OpenShell on the VM, then runs `nemoclaw onboard` and connects to the sandbox.
 
 ```console
 $ nemoclaw deploy <instance-name>
@@ -228,3 +229,8 @@ $ nemoclaw status
 Set up NemoClaw on DGX Spark.
 This command applies cgroup v2 and Docker fixes required for Ubuntu 24.04.
 Run with `sudo` on the Spark host.
+
+### Legacy: `nemoclaw setup`
+
+Deprecated. Use `nemoclaw onboard` instead.
+The legacy setup command runs the old setup script for backwards compatibility only.
