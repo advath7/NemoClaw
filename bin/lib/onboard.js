@@ -436,7 +436,7 @@ async function setupOpenclaw(sandboxName) {
   // by using sandbox create --no-keep with the same image to exec into it.
   // Simpler: just use sandbox connect which opens a shell — but it doesn't
   // support passing commands. So we run the setup on next connect instead.
-  console.log("  ✓ OpenClaw gateway launched inside sandbox");
+  console.log("  ⓘ OpenClaw setup deferred — run 'openclaw nemoclaw launch' after connecting");
 }
 
 // ── Step 7: Policy presets ───────────────────────────────────────
