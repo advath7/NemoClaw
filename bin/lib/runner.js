@@ -13,6 +13,7 @@ if (dockerHost) {
   process.env.DOCKER_HOST = dockerHost.dockerHost;
 }
 
+/** Run a shell command with inherited stdio. Exits on non-zero unless ignoreError is set. */
 function run(cmd, opts = {}) {
   const stdio = opts.stdio ?? ["ignore", "inherit", "inherit"];
   const result = spawnSync("bash", ["-c", cmd], {
@@ -43,6 +44,7 @@ function runInteractive(cmd, opts = {}) {
   return result;
 }
 
+/** Run a shell command and return its trimmed stdout. Returns empty string on error if ignoreError is set. */
 function runCapture(cmd, opts = {}) {
   try {
     return execSync(cmd, {
