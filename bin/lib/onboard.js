@@ -16,6 +16,19 @@ const EXPERIMENTAL = process.env.NEMOCLAW_EXPERIMENTAL === "1";
 
 // ── Helpers ──────────────────────────────────────────────────────
 
+/**
+ * Escapes a string for safe use in shell commands.
+ * Wraps in single quotes and handles embedded single quotes.
+ */
+function shellEscape(str) {
+  if (typeof str !== "string") {
+    throw new Error("shellEscape: expected string argument");
+  }
+  // Use single quotes and escape any embedded single quotes
+  // by ending the quote, adding an escaped quote, and starting a new quote
+  return "'" + str.replace(/'/g, "'\"'\"'") + "'";
+}
+
 function step(n, total, msg) {
   console.log("");
   console.log(`  [${n}/${total}] ${msg}`);
@@ -190,7 +203,7 @@ async function createSandbox(gpu) {
       return sandboxName;
     }
     // Destroy old sandbox
-    run(`openshell sandbox delete "${sandboxName}" 2>/dev/null || true`, { ignoreError: true });
+    run(`openshell sandbox delete ${shellEscape(sandboxName)} 2>/dev/null || true`, { ignoreError: true });
     registry.removeSandbox(sandboxName);
   }
 
@@ -209,7 +222,7 @@ async function createSandbox(gpu) {
   const basePolicyPath = path.join(ROOT, "nemoclaw-blueprint", "policies", "openclaw-sandbox.yaml");
   const createArgs = [
     `--from "${buildCtx}/Dockerfile"`,
-    `--name "${sandboxName}"`,
+    `--name ${shellEscape(sandboxName)}`,
     `--policy "${basePolicyPath}"`,
   ];
   // --gpu is intentionally omitted. See comment in startGateway().
@@ -229,7 +242,7 @@ async function createSandbox(gpu) {
   // which would silently prevent the new sandbox's dashboard from being reachable.
   run(`openshell forward stop 18789 2>/dev/null || true`, { ignoreError: true });
   // Forward dashboard port to the new sandbox
-  run(`openshell forward start --background 18789 "${sandboxName}"`, { ignoreError: true });
+  run(`openshell forward start --background 18789 ${shellEscape(sandboxName)}`, { ignoreError: true });
 
   // Clean up build context
   run(`rm -rf "${buildCtx}"`, { ignoreError: true });
