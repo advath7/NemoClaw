@@ -38,6 +38,13 @@ async function promptOrDefault(question, envVar, defaultValue) {
 
 // ── Helpers ──────────────────────────────────────────────────────
 
+// Shell-safe single-quote escaping to prevent injection when interpolating
+// user-supplied values into shell commands. Wraps value in single quotes
+// and escapes any embedded single quotes.
+function shQuote(value) {
+  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
+}
+
 function step(n, total, msg) {
   console.log("");
   console.log(`  [${n}/${total}] ${msg}`);
@@ -100,10 +107,10 @@ function getNonInteractiveProvider() {
   const providerKey = (process.env.NEMOCLAW_PROVIDER || "").trim().toLowerCase();
   if (!providerKey) return null;
 
-  const validProviders = new Set(["cloud", "ollama", "vllm", "nim"]);
+  const validProviders = new Set(["cloud", "ollama", "vllm", "nim", "dynamo"]);
   if (!validProviders.has(providerKey)) {
     console.error(`  Unsupported NEMOCLAW_PROVIDER: ${providerKey}`);
-    console.error("  Valid values: cloud, ollama, vllm, nim");
+    console.error("  Valid values: cloud, ollama, vllm, nim, dynamo");
     process.exit(1);
   }
 
@@ -368,7 +375,37 @@ async function setupNim(sandboxName, gpu) {
   if (isNonInteractive() && requestedProvider) {
     const providerKey = requestedProvider;
     console.log(`  [non-interactive] Provider: ${providerKey}`);
-    if (providerKey === "ollama") {
+    if (providerKey === "dynamo") {
+      // Dynamo: external vLLM endpoint (e.g., K8s service)
+      const dynamoEndpointRaw = (process.env.NEMOCLAW_DYNAMO_ENDPOINT || "").trim();
+      if (!dynamoEndpointRaw) {
+        console.error("  NEMOCLAW_DYNAMO_ENDPOINT is required when NEMOCLAW_PROVIDER=dynamo.");
+        process.exit(1);
+      }
+      // Validate URL format and protocol
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(dynamoEndpointRaw);
+      } catch {
+        console.error(`  Invalid NEMOCLAW_DYNAMO_ENDPOINT URL: ${dynamoEndpointRaw}`);
+        process.exit(1);
+      }
+      if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+        console.error(`  NEMOCLAW_DYNAMO_ENDPOINT must use http or https: ${dynamoEndpointRaw}`);
+        process.exit(1);
+      }
+      // Log sanitized URL (redact credentials and query params if present)
+      const safeLogUrl = `${parsedUrl.protocol}//${parsedUrl.host}${parsedUrl.pathname}`;
+      const redacted = [];
+      if (parsedUrl.username || parsedUrl.password) redacted.push("credentials");
+      if (parsedUrl.search) redacted.push("query");
+      console.log(`  Using Dynamo endpoint: ${safeLogUrl}${redacted.length ? ` [REDACTED: ${redacted.join(", ")}]` : ""}`);
+
+      provider = "dynamo";
+      model = (process.env.NEMOCLAW_DYNAMO_MODEL || "").trim() || "dynamo";
+      registry.updateSandbox(sandboxName, { model, provider, nimContainer, dynamoEndpoint: dynamoEndpointRaw });
+      return { model, provider, dynamoEndpoint: dynamoEndpointRaw };
+    } else if (providerKey === "ollama") {
       if (!ollamaRunning) {
         console.error("  Ollama is not running on localhost:11434. Start it first.");
         process.exit(1);
@@ -537,10 +574,30 @@ async function setupNim(sandboxName, gpu) {
 
 // ── Step 5: Inference provider ───────────────────────────────────
 
-async function setupInference(sandboxName, model, provider) {
+async function setupInference(sandboxName, model, provider, opts = {}) {
   step(5, 7, "Setting up inference provider");
 
-  if (provider === "nvidia-nim") {
+  if (provider === "dynamo") {
+    // Dynamo: external vLLM endpoint (e.g., K8s service)
+    const dynamoEndpoint = opts.dynamoEndpoint;
+    if (!dynamoEndpoint) {
+      console.error("  Dynamo provider requires dynamoEndpoint in options.");
+      process.exit(1);
+    }
+    // Use shQuote for shell-safe escaping of the endpoint URL
+    run(
+      `openshell provider create --name dynamo --type openai ` +
+      `--credential "OPENAI_API_KEY=dummy" ` +
+      `--config "OPENAI_BASE_URL=${shQuote(dynamoEndpoint)}" 2>&1 || ` +
+      `openshell provider update dynamo --credential "OPENAI_API_KEY=dummy" ` +
+      `--config "OPENAI_BASE_URL=${shQuote(dynamoEndpoint)}" 2>&1 || true`,
+      { ignoreError: true }
+    );
+    run(
+      `openshell inference set --no-verify --provider dynamo --model ${shQuote(model)} 2>/dev/null || true`,
+      { ignoreError: true }
+    );
+  } else if (provider === "nvidia-nim") {
     // Create nvidia-nim provider
     run(
       `openshell provider create --name nvidia-nim --type openai ` +
@@ -717,6 +774,7 @@ function printDashboard(sandboxName, model, provider) {
   let providerLabel = provider;
   if (provider === "nvidia-nim") providerLabel = "NVIDIA Cloud API";
   else if (provider === "vllm-local") providerLabel = "Local vLLM";
+  else if (provider === "dynamo") providerLabel = "Dynamo vLLM";
 
   console.log("");
   console.log(`  ${"─".repeat(50)}`);
@@ -745,8 +803,8 @@ async function onboard(opts = {}) {
   const gpu = await preflight();
   await startGateway(gpu);
   const sandboxName = await createSandbox(gpu);
-  const { model, provider } = await setupNim(sandboxName, gpu);
-  await setupInference(sandboxName, model, provider);
+  const { model, provider, dynamoEndpoint } = await setupNim(sandboxName, gpu);
+  await setupInference(sandboxName, model, provider, { dynamoEndpoint });
   await setupOpenclaw(sandboxName);
   await setupPolicies(sandboxName);
   printDashboard(sandboxName, model, provider);
