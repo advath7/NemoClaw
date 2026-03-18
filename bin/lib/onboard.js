@@ -7,7 +7,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { ROOT, SCRIPTS, run, runCapture } = require("./runner");
+const { ROOT, SCRIPTS, run, runCapture, shellQuote } = require("./runner");
 const { prompt, ensureApiKey, getCredential } = require("./credentials");
 const registry = require("./registry");
 const nim = require("./nim");
@@ -320,14 +320,14 @@ async function createSandbox(gpu) {
   // --gpu is intentionally omitted. See comment in startGateway().
 
   console.log(`  Creating sandbox '${sandboxName}' (this takes a few minutes on first run)...`);
-  const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
   const chatUiUrl = process.env.CHAT_UI_URL || 'http://127.0.0.1:18789';
   const envArgs = [`CHAT_UI_URL=${shellQuote(chatUiUrl)}`];
   if (process.env.NVIDIA_API_KEY) {
     envArgs.push(`NVIDIA_API_KEY=${shellQuote(process.env.NVIDIA_API_KEY)}`);
   }
-  if (process.env.NGC_API_KEY) {
-    envArgs.push(`NGC_API_KEY=${shellQuote(process.env.NGC_API_KEY)}`);
+  const sandboxNgcKey = process.env.NGC_API_KEY || process.env.NVIDIA_API_KEY;
+  if (sandboxNgcKey) {
+    envArgs.push(`NGC_API_KEY=${shellQuote(sandboxNgcKey)}`);
   }
   // set -o pipefail ensures the openshell exit code propagates through the awk pipe.
   // Without it, awk's exit code (always 0) would mask a failed sandbox create.
@@ -503,19 +503,31 @@ async function setupNim(sandboxName, gpu) {
         }
         model = sel.name;
 
-        console.log(`  Pulling NIM image for ${model}...`);
-        nim.pullNimImage(model);
-
-        console.log("  Starting NIM container...");
-        nimContainer = nim.startNimContainer(sandboxName, model);
-
-        console.log("  Waiting for NIM to become healthy...");
-        if (!nim.waitForNimHealth()) {
-          console.error("  NIM failed to start. Falling back to cloud API.");
+        // Verify NIM port is free before attempting to start
+        const nimPort = 8000;
+        const nimPortCheck = await checkPortAvailable(nimPort);
+        if (!nimPortCheck.ok) {
+          console.error(`  Port ${nimPort} is already in use. Stop the existing local model server or choose another provider.`);
+          console.log("  Falling back to cloud API.");
           model = null;
-          nimContainer = null;
-        } else {
-          provider = "vllm-local";
+        }
+
+        if (model) {
+          console.log(`  Pulling NIM image for ${model}...`);
+          nim.pullNimImage(model);
+
+          console.log("  Starting NIM container...");
+          nimContainer = nim.startNimContainer(sandboxName, model, nimPort);
+
+          console.log("  Waiting for NIM to become healthy...");
+          if (!nim.waitForNimHealth(nimPort)) {
+            console.error("  NIM failed to start. Falling back to cloud API.");
+            nim.stopNimContainer(sandboxName);
+            model = null;
+            nimContainer = null;
+          } else {
+            provider = "vllm-local";
+          }
         }
       }
     } else if (selected.key === "ollama") {
@@ -574,8 +586,6 @@ async function setupNim(sandboxName, gpu) {
  */
 async function setupInference(sandboxName, model, provider) {
   step(5, 7, "Setting up inference provider");
-
-  const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
 
   if (provider === "nvidia-nim") {
     // Create nvidia-nim provider

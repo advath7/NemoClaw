@@ -5,6 +5,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 
 const nim = require("../bin/lib/nim");
+const { shellQuote } = require("../bin/lib/runner");
 
 describe("nim", () => {
   describe("listModels", () => {
@@ -105,13 +106,62 @@ describe("nim", () => {
     });
 
     it("prefers NGC_API_KEY over NVIDIA_API_KEY in fallback", () => {
-      const ngcKey = "ngc-primary" || "nvidia-fallback" || "";
-      assert.equal(ngcKey, "ngc-primary");
+      const origNgc = process.env.NGC_API_KEY;
+      const origNvidia = process.env.NVIDIA_API_KEY;
+      try {
+        process.env.NGC_API_KEY = "ngc-primary";
+        process.env.NVIDIA_API_KEY = "nvidia-fallback";
+        const ngcKey = process.env.NGC_API_KEY || process.env.NVIDIA_API_KEY || "";
+        assert.equal(ngcKey, "ngc-primary");
+      } finally {
+        if (origNgc === undefined) delete process.env.NGC_API_KEY;
+        else process.env.NGC_API_KEY = origNgc;
+        if (origNvidia === undefined) delete process.env.NVIDIA_API_KEY;
+        else process.env.NVIDIA_API_KEY = origNvidia;
+      }
     });
 
     it("falls back to NVIDIA_API_KEY when NGC_API_KEY empty", () => {
-      const ngcKey = "" || "nvidia-fallback" || "";
-      assert.equal(ngcKey, "nvidia-fallback");
+      const origNgc = process.env.NGC_API_KEY;
+      const origNvidia = process.env.NVIDIA_API_KEY;
+      try {
+        process.env.NGC_API_KEY = "";
+        process.env.NVIDIA_API_KEY = "nvidia-fallback";
+        const ngcKey = process.env.NGC_API_KEY || process.env.NVIDIA_API_KEY || "";
+        assert.equal(ngcKey, "nvidia-fallback");
+      } finally {
+        if (origNgc === undefined) delete process.env.NGC_API_KEY;
+        else process.env.NGC_API_KEY = origNgc;
+        if (origNvidia === undefined) delete process.env.NVIDIA_API_KEY;
+        else process.env.NVIDIA_API_KEY = origNvidia;
+      }
+    });
+  });
+
+  describe("shellQuote (shared helper)", () => {
+    it("wraps a simple value in single quotes", () => {
+      assert.equal(shellQuote("hello"), "'hello'");
+    });
+
+    it("escapes embedded single quotes", () => {
+      assert.equal(shellQuote("it's"), "'it'\\''s'");
+    });
+
+    it("handles empty string", () => {
+      assert.equal(shellQuote(""), "''");
+    });
+
+    it("neutralizes shell metacharacters", () => {
+      const result = shellQuote('$(whoami); rm -rf /');
+      assert.ok(result.startsWith("'"));
+      assert.ok(result.endsWith("'"));
+      // The dangerous characters are inside single quotes, safe from expansion
+      assert.ok(result.includes("$(whoami)"));
+    });
+
+    it("coerces non-string values", () => {
+      assert.equal(shellQuote(12345), "'12345'");
+      assert.equal(shellQuote(null), "'null'");
     });
   });
 });

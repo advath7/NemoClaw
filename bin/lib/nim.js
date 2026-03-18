@@ -3,7 +3,7 @@
 //
 // NIM container management — pull, start, stop, health-check NIM images.
 
-const { run, runCapture } = require("./runner");
+const { run, runCapture, shellQuote } = require("./runner");
 const nimImages = require("./nim-images.json");
 
 /** Derive the Docker container name for a given sandbox. */
@@ -148,6 +148,10 @@ function pullNimImage(model) {
  * @returns {string} The Docker container name.
  */
 function startNimContainer(sandboxName, model, port = 8000) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`  Invalid port: ${port}`);
+    process.exit(1);
+  }
   const name = containerName(sandboxName);
   const image = getImageForModel(model);
   if (!image) {
@@ -159,8 +163,7 @@ function startNimContainer(sandboxName, model, port = 8000) {
   run(`docker rm -f ${name} 2>/dev/null || true`, { ignoreError: true });
 
   // NGC_API_KEY is required by NIM images to pull model weights from NGC.
-  // Single-quote the value to prevent shell interpretation of special chars.
-  const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
+  // shellQuote wraps the value in single quotes to prevent shell injection.
   const ngcKey = process.env.NGC_API_KEY || process.env.NVIDIA_API_KEY || "";
   const envFlags = ngcKey ? `-e NGC_API_KEY=${shellQuote(ngcKey)}` : "";
 
@@ -179,13 +182,14 @@ function startNimContainer(sandboxName, model, port = 8000) {
  */
 function waitForNimHealth(port = 8000, timeout = 300) {
   const start = Date.now();
-  const interval = 5000;
+  const intervalSec = 5;
   console.log(`  Waiting for NIM health on port ${port} (timeout: ${timeout}s)...`);
 
   while ((Date.now() - start) / 1000 < timeout) {
     try {
-      const result = runCapture(`curl -sf http://localhost:${port}/v1/models`, {
+      const result = runCapture(`curl -sf --max-time 10 http://localhost:${port}/v1/models`, {
         ignoreError: true,
+        timeout: 15000,
       });
       if (result) {
         console.log("  NIM is healthy.");
@@ -193,7 +197,7 @@ function waitForNimHealth(port = 8000, timeout = 300) {
       }
     } catch {}
     // Synchronous sleep via spawnSync
-    require("child_process").spawnSync("sleep", ["5"]);
+    require("child_process").spawnSync("sleep", [String(intervalSec)]);
   }
   console.error(`  NIM did not become healthy within ${timeout}s.`);
   return false;
@@ -213,9 +217,10 @@ function stopNimContainer(sandboxName) {
 /**
  * Check the running status and health of a sandbox's NIM container.
  * @param {string} sandboxName - Sandbox identifier.
+ * @param {number} [port=8000] - Host port where NIM is exposed.
  * @returns {{ running: boolean, healthy?: boolean, container: string, state?: string }}
  */
-function nimStatus(sandboxName) {
+function nimStatus(sandboxName, port = 8000) {
   const name = containerName(sandboxName);
   try {
     const state = runCapture(
@@ -226,8 +231,9 @@ function nimStatus(sandboxName) {
 
     let healthy = false;
     if (state === "running") {
-      const health = runCapture(`curl -sf http://localhost:8000/v1/models 2>/dev/null`, {
+      const health = runCapture(`curl -sf --max-time 5 http://localhost:${port}/v1/models 2>/dev/null`, {
         ignoreError: true,
+        timeout: 10000,
       });
       healthy = !!health;
     }
