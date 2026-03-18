@@ -234,6 +234,19 @@ async function createSandbox(gpu) {
   // Clean up build context
   run(`rm -rf "${buildCtx}"`, { ignoreError: true });
 
+  // macOS: add inference.local to sandbox /etc/hosts so Ollama DNS resolves.
+  // On Linux this is handled by the network namespace, but on macOS (Docker
+  // Desktop) the sandbox can't resolve inference.local without an explicit
+  // hosts entry pointing to the host gateway.
+  if (process.platform === "darwin") {
+    console.log("  Configuring inference.local DNS for macOS...");
+    run(
+      `openshell sandbox connect "${sandboxName}" -- sh -c ` +
+      `'grep -q inference.local /etc/hosts || { IP=$(grep -m1 "^nameserver" /etc/resolv.conf | awk "{print \\$2}"); [ -n "$IP" ] && echo "$IP inference.local" >> /etc/hosts || echo "WARN: no nameserver found, skipping inference.local"; }'`,
+      { ignoreError: true },
+    );
+  }
+
   // Register in registry
   registry.registerSandbox({
     name: sandboxName,
