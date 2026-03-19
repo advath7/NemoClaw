@@ -3,18 +3,21 @@
 //
 // NIM container management — pull, start, stop, health-check NIM images.
 
-const { run, runCapture } = require("./runner");
+const { run, runCapture, shellQuote } = require("./runner");
 const nimImages = require("./nim-images.json");
 
+/** Derive the Docker container name for a given sandbox. */
 function containerName(sandboxName) {
   return `nemoclaw-nim-${sandboxName}`;
 }
 
+/** Look up the NIM container image for a model name. Returns null if unknown. */
 function getImageForModel(modelName) {
   const entry = nimImages.models.find((m) => m.name === modelName);
   return entry ? entry.image : null;
 }
 
+/** Return the list of available NIM models with name, image, and VRAM requirement. */
 function listModels() {
   return nimImages.models.map((m) => ({
     name: m.name,
@@ -23,6 +26,11 @@ function listModels() {
   }));
 }
 
+/**
+ * Detect the GPU type and capabilities of the current machine.
+ * Supports NVIDIA (discrete and DGX Spark GB10) and Apple Silicon.
+ * @returns {{ type: string, count: number, totalMemoryMB: number, nimCapable: boolean }|null}
+ */
 function detectGpu() {
   // Try NVIDIA first — query VRAM
   try {
@@ -114,6 +122,11 @@ function detectGpu() {
   return null;
 }
 
+/**
+ * Pull the NIM Docker image for the specified model.
+ * @param {string} model - NIM model name.
+ * @returns {string} The Docker image tag.
+ */
 function pullNimImage(model) {
   const image = getImageForModel(model);
   if (!image) {
@@ -125,7 +138,20 @@ function pullNimImage(model) {
   return image;
 }
 
+/**
+ * Start a NIM container for the given sandbox and model.
+ * Passes NGC_API_KEY (falling back to NVIDIA_API_KEY) with single-quote
+ * escaping to prevent shell injection.
+ * @param {string} sandboxName - Sandbox identifier used to derive the container name.
+ * @param {string} model - NIM model name (must exist in nim-images.json).
+ * @param {number} [port=8000] - Host port to bind to the container's port 8000.
+ * @returns {string} The Docker container name.
+ */
 function startNimContainer(sandboxName, model, port = 8000) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`  Invalid port: ${port}`);
+    process.exit(1);
+  }
   const name = containerName(sandboxName);
   const image = getImageForModel(model);
   if (!image) {
@@ -136,22 +162,34 @@ function startNimContainer(sandboxName, model, port = 8000) {
   // Stop any existing container with same name
   run(`docker rm -f ${name} 2>/dev/null || true`, { ignoreError: true });
 
+  // NGC_API_KEY is required by NIM images to pull model weights from NGC.
+  // shellQuote wraps the value in single quotes to prevent shell injection.
+  const ngcKey = process.env.NGC_API_KEY || process.env.NVIDIA_API_KEY || "";
+  const envFlags = ngcKey ? `-e NGC_API_KEY=${shellQuote(ngcKey)}` : "";
+
   console.log(`  Starting NIM container: ${name}`);
   run(
-    `docker run -d --gpus all -p ${port}:8000 --name ${name} --shm-size 16g ${image}`
+    `docker run -d --gpus all ${envFlags} -p ${port}:8000 --name ${name} --shm-size 16g ${image}`
   );
   return name;
 }
 
+/**
+ * Poll the NIM health endpoint until it responds or the timeout expires.
+ * @param {number} [port=8000] - Port where NIM is listening.
+ * @param {number} [timeout=300] - Maximum seconds to wait.
+ * @returns {boolean} True if NIM became healthy within the timeout.
+ */
 function waitForNimHealth(port = 8000, timeout = 300) {
   const start = Date.now();
-  const interval = 5000;
+  const intervalSec = 5;
   console.log(`  Waiting for NIM health on port ${port} (timeout: ${timeout}s)...`);
 
   while ((Date.now() - start) / 1000 < timeout) {
     try {
-      const result = runCapture(`curl -sf http://localhost:${port}/v1/models`, {
+      const result = runCapture(`curl -sf --max-time 10 http://localhost:${port}/v1/models`, {
         ignoreError: true,
+        timeout: 15000,
       });
       if (result) {
         console.log("  NIM is healthy.");
@@ -159,12 +197,16 @@ function waitForNimHealth(port = 8000, timeout = 300) {
       }
     } catch {}
     // Synchronous sleep via spawnSync
-    require("child_process").spawnSync("sleep", ["5"]);
+    require("child_process").spawnSync("sleep", [String(intervalSec)]);
   }
   console.error(`  NIM did not become healthy within ${timeout}s.`);
   return false;
 }
 
+/**
+ * Stop and remove the NIM container for a sandbox.
+ * @param {string} sandboxName - Sandbox identifier.
+ */
 function stopNimContainer(sandboxName) {
   const name = containerName(sandboxName);
   console.log(`  Stopping NIM container: ${name}`);
@@ -172,7 +214,13 @@ function stopNimContainer(sandboxName) {
   run(`docker rm ${name} 2>/dev/null || true`, { ignoreError: true });
 }
 
-function nimStatus(sandboxName) {
+/**
+ * Check the running status and health of a sandbox's NIM container.
+ * @param {string} sandboxName - Sandbox identifier.
+ * @param {number} [port=8000] - Host port where NIM is exposed.
+ * @returns {{ running: boolean, healthy?: boolean, container: string, state?: string }}
+ */
+function nimStatus(sandboxName, port = 8000) {
   const name = containerName(sandboxName);
   try {
     const state = runCapture(
@@ -183,8 +231,9 @@ function nimStatus(sandboxName) {
 
     let healthy = false;
     if (state === "running") {
-      const health = runCapture(`curl -sf http://localhost:8000/v1/models 2>/dev/null`, {
+      const health = runCapture(`curl -sf --max-time 5 http://localhost:${port}/v1/models 2>/dev/null`, {
         ignoreError: true,
+        timeout: 10000,
       });
       healthy = !!health;
     }
