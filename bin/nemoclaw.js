@@ -7,6 +7,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 
+const logger = require("./lib/logger");
 const { ROOT, SCRIPTS, run, runCapture, runInteractive } = require("./lib/runner");
 const {
   ensureApiKey,
@@ -17,6 +18,15 @@ const {
 const registry = require("./lib/registry");
 const nim = require("./lib/nim");
 const policies = require("./lib/policies");
+
+// ── Global flags ─────────────────────────────────────────────────
+
+// Parse --verbose / --debug from anywhere in argv before command dispatch.
+// These are stripped from args so commands don't see them as unknown flags.
+const rawArgs = process.argv.slice(2);
+if (rawArgs.includes("--verbose") || rawArgs.includes("--debug")) {
+  logger.setLevel("debug");
+}
 
 // ── Global commands ──────────────────────────────────────────────
 
@@ -54,7 +64,9 @@ async function setup() {
 
 async function setupSpark() {
   await ensureApiKey();
-  run(`sudo -E NVIDIA_API_KEY="${process.env.NVIDIA_API_KEY}" bash "${SCRIPTS}/setup-spark.sh"`);
+  // Use sudo -E to preserve the parent environment (including NVIDIA_API_KEY)
+  // instead of passing the key as a CLI argument visible in ps aux (#325).
+  run(`sudo -E bash "${SCRIPTS}/setup-spark.sh"`);
 }
 
 async function deploy(instanceName) {
@@ -309,6 +321,10 @@ function help() {
     nemoclaw stop                    Stop all services
     nemoclaw status                  Show sandbox list and service status
 
+  Global Flags:
+    --verbose, --debug           Show detailed output for debugging
+    LOG_LEVEL=debug              Same as --verbose (env var)
+
   Credentials are prompted on first use, then saved securely
   in ~/.nemoclaw/credentials.json (mode 600).
 `);
@@ -316,7 +332,8 @@ function help() {
 
 // ── Dispatch ─────────────────────────────────────────────────────
 
-const [cmd, ...args] = process.argv.slice(2);
+const GLOBAL_FLAGS = new Set(["--verbose", "--debug"]);
+const [cmd, ...args] = process.argv.slice(2).filter((a) => !GLOBAL_FLAGS.has(a));
 
 (async () => {
   // No command → help

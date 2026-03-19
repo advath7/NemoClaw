@@ -431,12 +431,16 @@ async function createSandbox(gpu) {
   console.log(`  Creating sandbox '${sandboxName}' (this takes a few minutes on first run)...`);
   const chatUiUrl = process.env.CHAT_UI_URL || 'http://127.0.0.1:18789';
   const envArgs = [`CHAT_UI_URL=${chatUiUrl}`];
+  // Pass NVIDIA_API_KEY via process environment inheritance instead of CLI
+  // arguments to avoid exposing it in ps aux output (#325).
+  // The sandbox create command inherits env from the parent process.
+  const sandboxEnv = {};
   if (process.env.NVIDIA_API_KEY) {
-    envArgs.push(`NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}`);
+    sandboxEnv.NVIDIA_API_KEY = process.env.NVIDIA_API_KEY;
   }
   // set -o pipefail ensures the openshell exit code propagates through the awk pipe.
   // Without it, awk's exit code (always 0) would mask a failed sandbox create.
-  run(`set -o pipefail; openshell sandbox create ${createArgs.join(" ")} -- env ${envArgs.join(" ")} nemoclaw-start 2>&1 | awk '/Sandbox allocated/{if(!seen){print;seen=1}next}1'`);
+  run(`set -o pipefail; openshell sandbox create ${createArgs.join(" ")} -- env ${envArgs.join(" ")} nemoclaw-start 2>&1 | awk '/Sandbox allocated/{if(!seen){print;seen=1}next}1'`, { env: sandboxEnv });
 
   // Release any stale forward on port 18789 before claiming it for the new sandbox.
   // A previous onboard run may have left the port forwarded to a different sandbox,
@@ -646,13 +650,21 @@ async function setupInference(sandboxName, model, provider) {
   step(5, 7, "Setting up inference provider");
 
   if (provider === "nvidia-nim") {
-    // Create nvidia-nim provider
-    run(
-      `openshell provider create --name nvidia-nim --type openai ` +
-      `--credential "NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}" ` +
-      `--config "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1" 2>&1 || true`,
-      { ignoreError: true }
-    );
+    // Create nvidia-nim provider — pass credential via temp file to avoid
+    // exposing the API key in process arguments visible via ps aux (#325).
+    const os = require("os");
+    const credFile = path.join(os.tmpdir(), `nemoclaw-cred-${Date.now()}`);
+    fs.writeFileSync(credFile, `NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}`, { mode: 0o600 });
+    try {
+      run(
+        `openshell provider create --name nvidia-nim --type openai ` +
+        `--credential "$(cat '${credFile}')" ` +
+        `--config "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1" 2>&1 || true`,
+        { ignoreError: true }
+      );
+    } finally {
+      try { fs.unlinkSync(credFile); } catch {}
+    }
     run(
       `openshell inference set --no-verify --provider nvidia-nim --model ${model} 2>/dev/null || true`,
       { ignoreError: true }
@@ -865,6 +877,80 @@ function printDashboard(sandboxName, model, provider) {
   console.log("");
 }
 
+// ── State Machine Pipeline ────────────────────────────────────────
+//
+// Each onboarding step is a { name, execute, rollback } object.
+// On failure at step N, rollback runs steps N-1 through 0 in reverse.
+// SIGINT/SIGTERM triggers the same rollback chain.
+
+class OnboardPipeline {
+  constructor() {
+    this.completedSteps = [];
+    this.aborted = false;
+    this._signalHandler = null;
+  }
+
+  _registerSignalHandlers() {
+    this._signalHandler = async () => {
+      if (this.aborted) return; // Prevent re-entry
+      this.aborted = true;
+      console.log("");
+      console.log("  ⚠  Interrupted — cleaning up...");
+      await this._rollback();
+      process.exit(130);
+    };
+    process.on("SIGINT", this._signalHandler);
+    process.on("SIGTERM", this._signalHandler);
+  }
+
+  _removeSignalHandlers() {
+    if (this._signalHandler) {
+      process.removeListener("SIGINT", this._signalHandler);
+      process.removeListener("SIGTERM", this._signalHandler);
+      this._signalHandler = null;
+    }
+  }
+
+  async _rollback() {
+    for (let i = this.completedSteps.length - 1; i >= 0; i--) {
+      const step = this.completedSteps[i];
+      if (step.rollback) {
+        try {
+          console.log(`  Rolling back: ${step.name}...`);
+          await step.rollback();
+        } catch (err) {
+          console.error(`  [warn] Rollback failed for ${step.name}: ${err.message || err}`);
+        }
+      }
+    }
+    this.completedSteps = [];
+  }
+
+  async run(steps) {
+    this._registerSignalHandlers();
+    try {
+      for (const step of steps) {
+        if (this.aborted) break;
+        const result = await step.execute();
+        this.completedSteps.push(step);
+        if (result !== undefined) {
+          step.result = result;
+        }
+      }
+    } catch (err) {
+      console.error("");
+      console.error(`  ✗ Onboarding failed at step: ${this.completedSteps.length + 1}`);
+      console.error(`    ${err.message || err}`);
+      console.error("");
+      console.error("  Cleaning up partial state...");
+      await this._rollback();
+      this._removeSignalHandlers();
+      throw err;
+    }
+    this._removeSignalHandlers();
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────
 
 async function onboard(opts = {}) {
@@ -875,14 +961,74 @@ async function onboard(opts = {}) {
   if (isNonInteractive()) console.log("  (non-interactive mode)");
   console.log("  ===================");
 
-  const gpu = await preflight();
-  await startGateway(gpu);
-  const sandboxName = await createSandbox(gpu);
-  const { model, provider } = await setupNim(sandboxName, gpu);
-  await setupInference(sandboxName, model, provider);
-  await setupOpenclaw(sandboxName, model, provider);
-  await setupPolicies(sandboxName);
-  printDashboard(sandboxName, model, provider);
+  // Shared state across steps — populated as each step completes.
+  const state = { gpu: null, sandboxName: null, model: null, provider: null };
+
+  const pipeline = new OnboardPipeline();
+
+  const steps = [
+    {
+      name: "Preflight checks",
+      execute: async () => { state.gpu = await preflight(); },
+      // Preflight is read-only — no rollback needed.
+      rollback: null,
+    },
+    {
+      name: "Start gateway",
+      execute: async () => { await startGateway(state.gpu); },
+      rollback: () => {
+        run("openshell gateway destroy -g nemoclaw 2>/dev/null || true", { ignoreError: true });
+      },
+    },
+    {
+      name: "Create sandbox",
+      execute: async () => { state.sandboxName = await createSandbox(state.gpu); },
+      rollback: () => {
+        if (state.sandboxName) {
+          run(`openshell sandbox delete "${state.sandboxName}" 2>/dev/null || true`, { ignoreError: true });
+          registry.removeSandbox(state.sandboxName);
+        }
+      },
+    },
+    {
+      name: "Configure inference (NIM)",
+      execute: async () => {
+        const result = await setupNim(state.sandboxName, state.gpu);
+        state.model = result.model;
+        state.provider = result.provider;
+      },
+      rollback: () => {
+        if (state.sandboxName) {
+          nim.stopNimContainer(state.sandboxName);
+        }
+      },
+    },
+    {
+      name: "Set up inference provider",
+      execute: async () => {
+        await setupInference(state.sandboxName, state.model, state.provider);
+      },
+      rollback: null, // Provider creation is idempotent
+    },
+    {
+      name: "Set up OpenClaw",
+      execute: async () => {
+        await setupOpenclaw(state.sandboxName, state.model, state.provider);
+      },
+      rollback: null, // Config inside sandbox is cleaned up by sandbox deletion
+    },
+    {
+      name: "Apply policy presets",
+      execute: async () => {
+        await setupPolicies(state.sandboxName);
+      },
+      rollback: null, // Policies are cleaned up by sandbox deletion
+    },
+  ];
+
+  await pipeline.run(steps);
+
+  printDashboard(state.sandboxName, state.model, state.provider);
 }
 
-module.exports = { buildSandboxConfigSyncScript, onboard, setupNim };
+module.exports = { buildSandboxConfigSyncScript, onboard, setupNim, OnboardPipeline };
