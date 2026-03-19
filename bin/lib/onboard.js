@@ -431,16 +431,12 @@ async function createSandbox(gpu) {
   console.log(`  Creating sandbox '${sandboxName}' (this takes a few minutes on first run)...`);
   const chatUiUrl = process.env.CHAT_UI_URL || 'http://127.0.0.1:18789';
   const envArgs = [`CHAT_UI_URL=${chatUiUrl}`];
-  // Pass NVIDIA_API_KEY via process environment inheritance instead of CLI
-  // arguments to avoid exposing it in ps aux output (#325).
-  // The sandbox create command inherits env from the parent process.
-  const sandboxEnv = {};
-  if (process.env.NVIDIA_API_KEY) {
-    sandboxEnv.NVIDIA_API_KEY = process.env.NVIDIA_API_KEY;
-  }
+  // NVIDIA_API_KEY is inherited via process.env (set by ensureApiKey).
+  // It does NOT need to be in CLI args — nemoclaw-start.sh reads it from
+  // the environment and treats it as optional. See #325.
   // set -o pipefail ensures the openshell exit code propagates through the awk pipe.
   // Without it, awk's exit code (always 0) would mask a failed sandbox create.
-  run(`set -o pipefail; openshell sandbox create ${createArgs.join(" ")} -- env ${envArgs.join(" ")} nemoclaw-start 2>&1 | awk '/Sandbox allocated/{if(!seen){print;seen=1}next}1'`, { env: sandboxEnv });
+  run(`set -o pipefail; openshell sandbox create ${createArgs.join(" ")} -- env ${envArgs.join(" ")} nemoclaw-start 2>&1 | awk '/Sandbox allocated/{if(!seen){print;seen=1}next}1'`);
 
   // Release any stale forward on port 18789 before claiming it for the new sandbox.
   // A previous onboard run may have left the port forwarded to a different sandbox,
@@ -894,7 +890,7 @@ class OnboardPipeline {
       this.aborted = true;
       console.log("");
       console.log("  ⚠  Interrupted — cleaning up...");
-      this._rollbackSync();
+      this._rollback();
       process.exit(130);
     };
     process.on("SIGINT", this._signalHandler);
@@ -909,9 +905,9 @@ class OnboardPipeline {
     }
   }
 
-  // Synchronous rollback for signal handlers — safe to call from SIGINT/SIGTERM
-  // since all rollback actions use spawnSync (no async work).
-  _rollbackSync() {
+  // Synchronous rollback — safe to call from both signal handlers and catch
+  // blocks since all rollback actions use spawnSync (no async work).
+  _rollback() {
     for (let i = this.completedSteps.length - 1; i >= 0; i--) {
       const step = this.completedSteps[i];
       if (step.rollback) {
@@ -924,10 +920,6 @@ class OnboardPipeline {
       }
     }
     this.completedSteps = [];
-  }
-
-  async _rollback() {
-    this._rollbackSync();
   }
 
   async run(steps) {
@@ -947,7 +939,7 @@ class OnboardPipeline {
       console.error(`    ${err.message || err}`);
       console.error("");
       console.error("  Cleaning up partial state...");
-      await this._rollback();
+      this._rollback();
       this._removeSignalHandlers();
       throw err;
     }
@@ -966,7 +958,16 @@ async function onboard(opts = {}) {
   console.log("  ===================");
 
   // Shared state across steps — populated as each step completes.
-  const state = { gpu: null, sandboxName: null, model: null, provider: null };
+  // gatewayStarted / sandboxCreated track ownership so rollback only
+  // undoes resources THIS run created, not pre-existing ones.
+  const state = {
+    gpu: null,
+    sandboxName: null,
+    model: null,
+    provider: null,
+    gatewayStarted: false,
+    sandboxCreated: false,
+  };
 
   const pipeline = new OnboardPipeline();
 
@@ -979,16 +980,34 @@ async function onboard(opts = {}) {
     },
     {
       name: "Start gateway",
-      execute: async () => { await startGateway(state.gpu); },
+      execute: async () => {
+        await startGateway(state.gpu);
+        state.gatewayStarted = true;
+      },
       rollback: () => {
-        run("openshell gateway destroy -g nemoclaw 2>/dev/null || true", { ignoreError: true });
+        if (state.gatewayStarted) {
+          run("openshell gateway destroy -g nemoclaw 2>/dev/null || true", { ignoreError: true });
+        }
       },
     },
     {
       name: "Create sandbox",
-      execute: async () => { state.sandboxName = await createSandbox(state.gpu); },
+      execute: async () => {
+        // Snapshot ALL registry entries so we can compare by returned name
+        // (the user may type a different name than the env var default).
+        const allBefore = {};
+        for (const sb of registry.listSandboxes().sandboxes) {
+          allBefore[sb.name] = sb.createdAt;
+        }
+        state.sandboxName = await createSandbox(state.gpu);
+        const after = registry.getSandbox(state.sandboxName);
+        // If the entry existed before with the same createdAt, the user
+        // chose "keep existing" — rollback must not destroy it.
+        const beforeCreatedAt = allBefore[state.sandboxName];
+        state.sandboxCreated = !(beforeCreatedAt && after && beforeCreatedAt === after.createdAt);
+      },
       rollback: () => {
-        if (state.sandboxName) {
+        if (state.sandboxName && state.sandboxCreated) {
           run(`openshell sandbox delete "${state.sandboxName}" 2>/dev/null || true`, { ignoreError: true });
           registry.removeSandbox(state.sandboxName);
         }
