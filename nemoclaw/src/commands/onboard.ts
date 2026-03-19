@@ -374,6 +374,9 @@ export async function cliOnboard(opts: OnboardOptions): Promise<void> {
   logger.info("Applying configuration...");
 
   // 7a: Create/update provider
+  // NOTE: The credential still appears in the openshell child process arguments
+  // (/proc/PID/cmdline). This requires openshell to support --credential-file or
+  // --credential-from-env to fully resolve. See PR #191 for the env var approach.
   try {
     execOpenShell([
       "provider",
