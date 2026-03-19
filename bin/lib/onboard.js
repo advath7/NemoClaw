@@ -650,21 +650,17 @@ async function setupInference(sandboxName, model, provider) {
   step(5, 7, "Setting up inference provider");
 
   if (provider === "nvidia-nim") {
-    // Create nvidia-nim provider — pass credential via temp file to avoid
-    // exposing the API key in process arguments visible via ps aux (#325).
-    const os = require("os");
-    const credFile = path.join(os.tmpdir(), `nemoclaw-cred-${Date.now()}`);
-    fs.writeFileSync(credFile, `NVIDIA_API_KEY=${process.env.NVIDIA_API_KEY}`, { mode: 0o600 });
-    try {
-      run(
-        `openshell provider create --name nvidia-nim --type openai ` +
-        `--credential "$(cat '${credFile}')" ` +
-        `--config "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1" 2>&1 || true`,
-        { ignoreError: true }
-      );
-    } finally {
-      try { fs.unlinkSync(credFile); } catch {}
-    }
+    // Pass credential via env var reference so the literal key value does not
+    // appear in the parent bash process args. The openshell child process will
+    // still receive the expanded value in its args (unavoidable without upstream
+    // --credential-file support), but the exposure window is limited to the
+    // short-lived openshell subprocess. See #325.
+    run(
+      `openshell provider create --name nvidia-nim --type openai ` +
+      `--credential "NVIDIA_API_KEY=$NEMOCLAW_CRED" ` +
+      `--config "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1" 2>&1 || true`,
+      { ignoreError: true, env: { NEMOCLAW_CRED: process.env.NVIDIA_API_KEY } }
+    );
     run(
       `openshell inference set --no-verify --provider nvidia-nim --model ${model} 2>/dev/null || true`,
       { ignoreError: true }
@@ -891,12 +887,14 @@ class OnboardPipeline {
   }
 
   _registerSignalHandlers() {
-    this._signalHandler = async () => {
+    // Use a synchronous handler to guarantee rollback completes before exit.
+    // All rollback actions use spawnSync, so no async work is needed.
+    this._signalHandler = () => {
       if (this.aborted) return; // Prevent re-entry
       this.aborted = true;
       console.log("");
       console.log("  ⚠  Interrupted — cleaning up...");
-      await this._rollback();
+      this._rollbackSync();
       process.exit(130);
     };
     process.on("SIGINT", this._signalHandler);
@@ -911,19 +909,25 @@ class OnboardPipeline {
     }
   }
 
-  async _rollback() {
+  // Synchronous rollback for signal handlers — safe to call from SIGINT/SIGTERM
+  // since all rollback actions use spawnSync (no async work).
+  _rollbackSync() {
     for (let i = this.completedSteps.length - 1; i >= 0; i--) {
       const step = this.completedSteps[i];
       if (step.rollback) {
         try {
           console.log(`  Rolling back: ${step.name}...`);
-          await step.rollback();
+          step.rollback();
         } catch (err) {
           console.error(`  [warn] Rollback failed for ${step.name}: ${err.message || err}`);
         }
       }
     }
     this.completedSteps = [];
+  }
+
+  async _rollback() {
+    this._rollbackSync();
   }
 
   async run(steps) {
